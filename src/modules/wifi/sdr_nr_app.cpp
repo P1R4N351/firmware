@@ -364,14 +364,16 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
                 break;
             }
 
-            /* Step through 20 ms SSB period (bursts of 1.024 ms). */
+            /* Step through 20 ms SSB period (distinct 0.98 ms phases mod 20 ms). */
             nr_pss_cand_t best = {};
             uint64_t t_best = 0;
-            const uint64_t t_base = sdr_hal_cycles64();
+            const int64_t period20 = (int64_t)(20ULL * NR_CYC_MS);
+            const uint64_t t_base = sdr_hal_cycles64() + 2ULL * NR_CYC_MS;
             for (int k = 0; k < 20; k++) {
                 uint64_t t0 = 0;
-                const uint64_t at = t_base + (uint64_t)k * (NR_CYC_MS * 98ULL / 100ULL);
-                if (!sdr_hal_capture_copy_at(16000000U, NR_BURST_N, at, 3000, iq_buf, &t0)) continue;
+                int64_t at = (int64_t)t_base + (int64_t)k * (int64_t)(NR_CYC_MS * 98ULL / 100ULL);
+                while (at < (int64_t)(sdr_hal_cycles64() + 500ULL * 240ULL)) at += period20;
+                if (!sdr_hal_capture_copy_at(16000000U, NR_BURST_N, (uint64_t)at, 4000, iq_buf, &t0)) continue;
                 nr_pss_hit_t hit;
                 if (nr_ssb_pss_search(iq_buf, (int)NR_BURST_N, 0.0f, b.u, shifts, (float *)arena, &hit) != 0) {
                     continue;
@@ -382,6 +384,7 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
                         t_best = t0 + (uint64_t)best.pos_raw * NR_CYC_PER_RAW;
                     }
                 }
+                yield();
                 if (best.metric > 0.25f) break;
             }
             if (best.metric < NR_PSS_MIN_METRIC) continue;

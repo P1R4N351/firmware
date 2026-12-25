@@ -49,10 +49,11 @@
 // bare file-top guard, so the target check happens right after the includes.
 
 #include "sdr.h"
-#include "sdr_hal.h"
-#include "sdr_nr_app.h"
 
 #include <Arduino.h> // pulls sdkconfig.h
+
+#include "sdr_hal.h"
+#include "sdr_nr_app.h"
 
 #include <esp_cpu.h>
 #include <esp_heap_caps.h>
@@ -1385,8 +1386,10 @@ bool sdr_hal_capture_at(uint32_t rate_hz_req, uint32_t count, uint64_t at_cyc, u
     uint64_t t0 = 0;
 
     if (at_cyc != 0) {
-        int64_t lead_us = (int64_t)(at_cyc - sdr_hal_cycles64()) / 240 - 400;
-        if (lead_us > 1000) delayMicroseconds((uint32_t)(lead_us - 500));
+        int64_t rem_us = (int64_t)(at_cyc - sdr_hal_cycles64()) / 240;
+        if (rem_us > 5000) delay((uint32_t)((rem_us - 3000) / 1000));
+        rem_us = (int64_t)(at_cyc - sdr_hal_cycles64()) / 240;
+        if (rem_us > 600) delayMicroseconds((uint32_t)(rem_us - 400));
     }
 
     portENTER_CRITICAL(&s_hal_mux);
