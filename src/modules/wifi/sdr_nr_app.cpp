@@ -335,6 +335,9 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
         return;
     }
     nr_ssb_pss_precompute(pss_ref);
+    Serial.printf("[NR] pss_work=%s (%u B)\n",
+                  pss_work_owned ? "DRAM" : "PSRAM",
+                  (unsigned)(NR_SSB_PSS_WORK_FLOATS * sizeof(float)));
 
     if (!sdr_hal_begin()) {
         Serial.println("[NR] SDR init failed");
@@ -348,7 +351,7 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
     }
 
     const int32_t xtal_ppb = sdr_hal_get_xtal_ppb();
-    const int shifts = (xtal_ppb != 0) ? 2 : 5;
+    const int shifts = (xtal_ppb != 0) ? 2 : 4;
     int n_found = 0, n_points = 0;
     bool aborted = false;
 
@@ -385,11 +388,12 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
             const uint64_t t_base = sdr_hal_cycles64() + 2ULL * NR_CYC_MS;
             for (int k = 0; k < 20; k++) {
                 uint64_t t0 = 0;
+                const uint32_t *burst_ptr = nullptr;
                 int64_t at = (int64_t)t_base + (int64_t)k * (int64_t)(NR_CYC_MS * 98ULL / 100ULL);
                 while (at < (int64_t)(sdr_hal_cycles64() + 500ULL * 240ULL)) at += period20;
-                if (!sdr_hal_capture_copy_at(16000000U, NR_BURST_N, (uint64_t)at, 4000, iq_buf, &t0)) continue;
+                if (!sdr_hal_capture_at(16000000U, NR_BURST_N, (uint64_t)at, 4000, &burst_ptr, &t0)) continue;
                 nr_pss_hit_t hit;
-                if (nr_ssb_pss_search(iq_buf, (int)NR_BURST_N, 0.0f, b.u, shifts, pss_ref, pss_work, &hit) != 0) {
+                if (nr_ssb_pss_search(burst_ptr, (int)NR_BURST_N, 0.0f, b.u, shifts, pss_ref, pss_work, &hit) != 0) {
                     continue;
                 }
                 for (int r = 0; r < 3; r++) {

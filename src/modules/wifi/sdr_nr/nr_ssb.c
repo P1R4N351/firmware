@@ -191,41 +191,40 @@ int nr_ssb_pss_search(const uint32_t *words, int n, float at_off_hz, int u_ssb,
 	const int d = NR_SSB_DEC / u_ssb;
 	const float fs = NR_SSB_RAW_HZ / (float)d;
 	const float hz_bin = fs / (float)nfft;
-	const int step_bins = 2;
+	const int step_bins = (u_ssb == 1) ? 3 : 2;
 	if (shifts < 0) shifts = 0;
 	if (shifts > 6) shifts = 6;
-	const int eff_shifts = (u_ssb == 2 && shifts > 3) ? 3 : shifts;
+	const int eff_shifts = (u_ssb == 1) ? (shifts > 4 ? 4 : shifts) : (shifts > 3 ? 3 : shifts);
 
-	float *chunk = work_buf;
-	float *xc = work_buf + 2 * nfft;
-	float *prod = work_buf + 4 * nfft;
-	float *inv_e = work_buf + 6 * nfft;
+	float *xc = work_buf;
+	float *prod = work_buf + 2 * nfft;
+	float *inv_e = work_buf + 4 * nfft;
 
 	for (int from = 0; from + 200 * d < n; from += step_lags * d) {
-		const int m = ssb_mix_decim(words, n, from, d, at_off_hz, chunk, nfft);
+		const int m = ssb_mix_decim(words, n, from, d, at_off_hz, prod, nfft);
 		if (m < pss_len) break;
 		if (m < nfft) {
-			memset(chunk + 2 * m, 0, (size_t)(2 * (nfft - m)) * sizeof(float));
+			memset(prod + 2 * m, 0, (size_t)(2 * (nfft - m)) * sizeof(float));
 		}
-		memcpy(xc, chunk, (size_t)(2 * nfft) * sizeof(float));
-		nr_fft_radix2(xc, nfft, -1);
 
 		const int lags = m - pss_len + 1;
 		float total_e = 0.0f;
 		for (int i = 0; i < m; i++) {
-			total_e += chunk[2 * i] * chunk[2 * i] + chunk[2 * i + 1] * chunk[2 * i + 1];
+			total_e += prod[2 * i] * prod[2 * i] + prod[2 * i + 1] * prod[2 * i + 1];
 		}
 		const float quiet = 1e-5f * total_e + 1e-6f;
 		float win_e = 0.0f;
 		for (int i = 0; i < pss_len - 1; i++) {
-			win_e += chunk[2 * i] * chunk[2 * i] + chunk[2 * i + 1] * chunk[2 * i + 1];
+			win_e += prod[2 * i] * prod[2 * i] + prod[2 * i + 1] * prod[2 * i + 1];
 		}
 		for (int l = 0; l < lags; l++) {
 			const int add_i = l + pss_len - 1;
-			win_e += chunk[2 * add_i] * chunk[2 * add_i] + chunk[2 * add_i + 1] * chunk[2 * add_i + 1];
+			win_e += prod[2 * add_i] * prod[2 * add_i] + prod[2 * add_i + 1] * prod[2 * add_i + 1];
 			inv_e[l] = (win_e > quiet) ? (1.0f / win_e) : 0.0f;
-			win_e -= chunk[2 * l] * chunk[2 * l] + chunk[2 * l + 1] * chunk[2 * l + 1];
+			win_e -= prod[2 * l] * prod[2 * l] + prod[2 * l + 1] * prod[2 * l + 1];
 		}
+		memcpy(xc, prod, (size_t)(2 * nfft) * sizeof(float));
+		nr_fft_radix2(xc, nfft, -1);
 
 		for (int r = 0; r < 3; r++) {
 			const float *p = ref_fft + r * (2 * nfft);
@@ -479,7 +478,7 @@ int nr_ssb_decode(const uint32_t *words, int n, int at_raw, int nid2, float hz,
 	float best_met = 0.0f, best_cfo = 0.0f;
 	int best_pos = 0;
 	const float fine_step = 500.0f * (float)u_ssb;
-	for (int s = -6; s <= 6; s++) {
+	for (int s = -8; s <= 8; s++) {
 		float met = 0.0f;
 		int pos = 0;
 		pss_corr_single(x_dec, m, nid2, (float)s * fine_step, u_ssb, &met, &pos);

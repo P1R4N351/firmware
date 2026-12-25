@@ -19,7 +19,7 @@ extern "C" {
 #define NR_SSB_PBCH_K 56
 #define NR_SSB_PBCH_E 864
 #define NR_SSB_PSS_REF_FLOATS (3 * 2048)
-#define NR_SSB_PSS_WORK_FLOATS (8 * 1024)
+#define NR_SSB_PSS_WORK_FLOATS (5 * 1024)
 
 typedef struct {
 	int nid2;          /* 0, 1, or 2 */
@@ -60,7 +60,7 @@ int nr_ssb_pss_val(int nid2, int k);
 void nr_ssb_pss_precompute(float *ref_fft);
 
 /* Search for NR PSS across a 16 MS/s burst using 1024-pt FFT overlap-save correlation.
- * work_buf must hold at least NR_SSB_PSS_WORK_FLOATS floats (32 KB). */
+ * work_buf must hold at least NR_SSB_PSS_WORK_FLOATS floats (20 KB). */
 int nr_ssb_pss_search(const uint32_t *words, int n, float at_off_hz, int u_ssb,
 		      int shifts, const float *ref_fft, float *work_buf, nr_pss_hit_t *out);
 
