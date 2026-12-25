@@ -319,15 +319,13 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
                          ? (float *)heap_caps_malloc(NR_SSB_PSS_REF_FLOATS * sizeof(float),
                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
                          : (float *)malloc(NR_SSB_PSS_REF_FLOATS * sizeof(float));
-    float *pss_work = (float *)heap_caps_malloc(NR_SSB_PSS_WORK_FLOATS * sizeof(float),
-                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    bool pss_work_owned = (pss_work != nullptr);
-    if (!pss_work) pss_work = (float *)arena;
-    NrFoundCell *found = (NrFoundCell *)calloc(NR_MAX_CELLS, sizeof(NrFoundCell));
+    NrFoundCell *found = (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0)
+                             ? (NrFoundCell *)heap_caps_calloc(NR_MAX_CELLS, sizeof(NrFoundCell),
+                                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+                             : (NrFoundCell *)calloc(NR_MAX_CELLS, sizeof(NrFoundCell));
     if (!arena || !iq_buf || !pss_ref || !found) {
         Serial.println("[NR] Out of memory for NR SIB1 arena");
         if (interactive_ui) displayError("Out of memory", true);
-        if (pss_work_owned) free(pss_work);
         free(pss_ref);
         free(arena);
         free(iq_buf);
@@ -335,20 +333,26 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
         return;
     }
     nr_ssb_pss_precompute(pss_ref);
-    Serial.printf("[NR] pss_work=%s (%u B)\n",
-                  pss_work_owned ? "DRAM" : "PSRAM",
-                  (unsigned)(NR_SSB_PSS_WORK_FLOATS * sizeof(float)));
 
     if (!sdr_hal_begin()) {
         Serial.println("[NR] SDR init failed");
         if (interactive_ui) displayError("SDR init failed", true);
-        if (pss_work_owned) free(pss_work);
         free(pss_ref);
         free(arena);
         free(iq_buf);
         free(found);
         return;
     }
+
+    float *pss_work = (float *)heap_caps_malloc(NR_SSB_PSS_WORK_FLOATS * sizeof(float),
+                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    bool pss_work_owned = (pss_work != nullptr);
+    if (!pss_work) pss_work = (float *)arena;
+    Serial.printf("[NR] pss_work=%s (%u B, int_free=%u largest=%u)\n",
+                  pss_work_owned ? "DRAM" : "PSRAM",
+                  (unsigned)(NR_SSB_PSS_WORK_FLOATS * sizeof(float)),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 
     const int32_t xtal_ppb = sdr_hal_get_xtal_ppb();
     const int shifts = (xtal_ppb != 0) ? 2 : 4;
