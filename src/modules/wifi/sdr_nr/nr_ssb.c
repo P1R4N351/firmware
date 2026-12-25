@@ -261,15 +261,13 @@ int nr_ssb_pss_search(const uint32_t *words, int n, float at_off_hz, int u_ssb,
 	return 0;
 }
 
-/* Iterative SC polar decoder for PBCH (N=512, K=56, zero recursion). */
-static void pbch_polar_sc_decode(float *llr_root, uint8_t *u_out)
+/* Iterative SC polar decoder for PBCH (N=512, K=56, zero recursion, caller scratch). */
+static void pbch_polar_sc_decode(float *llr_root, uint8_t *u_out,
+				 float *llr, uint8_t *psum, uint8_t *is_info)
 {
-	float llr[2 * NR_SSB_POLAR_N];
-	uint8_t psum[2 * NR_SSB_POLAR_N];
-	uint8_t is_info[NR_SSB_POLAR_N];
-	memset(is_info, 0, sizeof(is_info));
+	memset(is_info, 0, NR_SSB_POLAR_N);
 	for (int k = 0; k < NR_SSB_PBCH_K; k++) is_info[pbch_info_pos[k]] = 1;
-	memset(psum, 0, sizeof(psum));
+	memset(psum, 0, 2 * NR_SSB_POLAR_N);
 	memcpy(llr + NR_SSB_POLAR_N, llr_root, NR_SSB_POLAR_N * sizeof(float));
 
 	int k_idx = 0;
@@ -362,13 +360,18 @@ static bool pbch_unpack_mib(uint8_t c[NR_SSB_PBCH_K], int half_exp, nr_ssb_cell_
 	return true;
 }
 
-static bool try_pbch_hyp(const float *y, int i, int lmax, nr_ssb_cell_t *out)
+static bool try_pbch_hyp(const float *y, int i, int lmax, float *scratch, nr_ssb_cell_t *out)
 {
 	enum { reach = 16 };
 	const int id = out->pci, v = id % 4;
-	float h[2 * 60], llr[NR_SSB_POLAR_N];
+	/* scratch starts at work_buf + 6752 (needs 2040 floats -> ends at 8792 < 9216). */
+	float *llr = scratch;
+	float *sc_llr = scratch + NR_SSB_POLAR_N;
+	uint8_t *psum = (uint8_t *)(scratch + 3 * NR_SSB_POLAR_N);
+	uint8_t *is_info = psum + 2 * NR_SSB_POLAR_N;
+	float *h = scratch + 3 * NR_SSB_POLAR_N + 384;
 	uint8_t c[NR_SSB_PBCH_K];
-	memset(llr, 0, sizeof(llr));
+	memset(llr, 0, NR_SSB_POLAR_N * sizeof(float));
 
 	nr_gold_t dg, scr;
 	const uint32_t c_dmrs = (uint32_t)((((i + 1) * (id / 4 + 1)) << 11) + ((i + 1) << 6) + v);
@@ -410,20 +413,19 @@ static bool try_pbch_hyp(const float *y, int i, int lmax, nr_ssb_cell_t *out)
 			e++;
 		}
 	}
-	pbch_polar_sc_decode(llr, c);
+	pbch_polar_sc_decode(llr, c, sc_llr, psum, is_info);
 	return pbch_unpack_mib(c, lmax == 4 ? (i >> 2) : -1, out);
 }
 
 /* Time-domain NR PSS correlation for fine CFO/timing refinement inside nr_ssb_decode. */
 static void pss_corr_single(const float *x, int m, int nid2, float cfo_hz, int u_ssb,
-			    float *best_metric, int *best_pos)
+			    float *ref_r, float *ref_i, float *best_metric, int *best_pos)
 {
 	const float fs = NR_SSB_RAW_HZ / (float)(NR_SSB_DEC / u_ssb);
 	const float df = 15000.0f * (float)u_ssb;
 	const int pss_len = 177;
-	float ref_r[177], ref_i[177];
-	memset(ref_r, 0, sizeof(ref_r));
-	memset(ref_i, 0, sizeof(ref_i));
+	memset(ref_r, 0, (size_t)pss_len * sizeof(float));
+	memset(ref_i, 0, (size_t)pss_len * sizeof(float));
 	for (int k = 0; k < 127; k++) {
 		const float s = (float)nr_ssb_pss_val(nid2, k);
 		const float f = (float)(k - 64) * df + cfo_hz;
@@ -478,10 +480,12 @@ int nr_ssb_decode(const uint32_t *words, int n, int at_raw, int nid2, float hz,
 	float best_met = 0.0f, best_cfo = 0.0f;
 	int best_pos = 0;
 	const float fine_step = 500.0f * (float)u_ssb;
+	float *ref_r = work_buf + 6240;
+	float *ref_i = ref_r + 177;
 	for (int s = -8; s <= 8; s++) {
 		float met = 0.0f;
 		int pos = 0;
-		pss_corr_single(x_dec, m, nid2, (float)s * fine_step, u_ssb, &met, &pos);
+		pss_corr_single(x_dec, m, nid2, (float)s * fine_step, u_ssb, ref_r, ref_i, &met, &pos);
 		if (met > best_met) {
 			best_met = met;
 			best_pos = pos;
@@ -501,7 +505,8 @@ int nr_ssb_decode(const uint32_t *words, int n, int at_raw, int nid2, float hz,
 
 	const float sym_step = (1600.0f / 3.0f) * (1.0f + 144.0f / 2048.0f);
 	const float t0 = 24.0f;
-	float h[2 * 127], z[2 * 127];
+	float *h = work_buf + 6240;
+	float *z = h + 2 * 127;
 	ssb_dft(x, t0, -64, 127, h);
 	ssb_dft(x, t0 + 2.0f * sym_step, -64, 127, y);
 
@@ -548,9 +553,10 @@ int nr_ssb_decode(const uint32_t *words, int n, int at_raw, int nid2, float hz,
 	for (int s = 0; s < 3; s++) {
 		ssb_dft(x, t0 + (float)(s + 1) * sym_step, -120, NR_SSB_TONES, y + 2 * NR_SSB_TONES * s);
 	}
+	float *pbch_scratch = work_buf + 6752;
 	for (int i = 0; i < 8 && !out->mib; i++) {
 		out->ssb_idx = i & (lmax - 1);
-		out->mib = try_pbch_hyp(y, i, lmax, out);
+		out->mib = try_pbch_hyp(y, i, lmax, pbch_scratch, out);
 	}
 	return 1 + (out->mib ? 1 : 0);
 }

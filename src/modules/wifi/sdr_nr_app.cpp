@@ -421,6 +421,8 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
             }
             if (best.metric < NR_PSS_MIN_METRIC) continue;
 
+            Serial.printf("[NR] cand n%d %ld kHz: nid2=%d met=%.3f cfo=%+.0f Hz\n",
+                          b.band, (long)f_khz, best.nid2, best.metric, best.cfo_hz);
             if (interactive_ui) draw_progress(b.band, f_khz, n_found, "DECODE");
             NrFoundCell cell;
             if (!decode_hit(f_khz, b.band, b.u, best.nid2, best.cfo_hz, t_best, xtal_ppb,

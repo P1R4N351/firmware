@@ -20,6 +20,7 @@ extern "C" {
 #define NR_SSB_PBCH_E 864
 #define NR_SSB_PSS_REF_FLOATS (3 * 2048)
 #define NR_SSB_PSS_WORK_FLOATS (5 * 1024)
+#define NR_SSB_DEC_WORK_FLOATS (9 * 1024)
 
 typedef struct {
 	int nid2;          /* 0, 1, or 2 */
@@ -65,7 +66,7 @@ int nr_ssb_pss_search(const uint32_t *words, int n, float at_off_hz, int u_ssb,
 		      int shifts, const float *ref_fft, float *work_buf, nr_pss_hit_t *out);
 
 /* Refine PSS timing/CFO, identify PCI via SSS, and decode PBCH/MIB (8 DMRS hypotheses).
- * work_buf must hold at least 8192 floats (32 KB).
+ * work_buf must hold at least NR_SSB_DEC_WORK_FLOATS floats (36 KB).
  * Returns 0: no SSS, 1: SSS only, 2: MIB decoded. */
 int nr_ssb_decode(const uint32_t *words, int n, int at_raw, int nid2, float hz,
 		  int u_ssb, float *work_buf, nr_ssb_cell_t *out);

@@ -366,8 +366,9 @@ int nr_pdsch_tb_decode(const int8_t *g_llr, int g_len, int tbs_bits, int rv, int
 		       int max_iters, nr_ldpc_work_t *work, uint8_t *out_bytes)
 {
 	nr_ldpc_cfg_t cfg;
-	uint8_t bits[NR_LDPC_BG2_K * NR_LDPC_MAX_ZC];
-	if (!g_llr || !work || !out_bytes || nr_ldpc_bg2_params(tbs_bits, &cfg) != 0) return -1;
+	/* Reuse edge_msg as output bit buffer: nr_ldpc_bg2_decode only writes out_bits after parity passes. */
+	if (!g_llr || !work || !work->edge_msg || !out_bytes || nr_ldpc_bg2_params(tbs_bits, &cfg) != 0) return -1;
+	uint8_t *bits = (uint8_t *)work->edge_msg;
 	if (cfg.c_cbs != 1 || cfg.z_c > work->max_zc) return -1;
 
 	if (nr_ldpc_rate_recover(g_llr, g_len, &cfg, rv, qm, work) != 0) return -1;
