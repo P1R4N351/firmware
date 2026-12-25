@@ -8,6 +8,10 @@
 #include "modules/wifi/sniffer.h"
 #include "modules/wifi/tcp_utils.h"
 #include <modules/ethernet/ARPScanner.h>
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(BRUCE_NO_SDR_JAMMER)
+#include "modules/wifi/sdr_hal.h"
+#include "modules/wifi/sdr_nr_app.h"
+#endif
 // #include "modules/wifi/responder.h"
 #endif
 uint32_t wifiCallback(cmd *c) {
@@ -107,6 +111,40 @@ uint32_t responderCallback(cmd *c) {
 }
 */
 
+#if !defined(LITE_VERSION) && defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(BRUCE_NO_SDR_JAMMER)
+uint32_t nrScanCallback(cmd *c) {
+    Command cmd(c);
+    Argument arg = cmd.getArgument("target");
+    String s = arg.getValue();
+    s.trim();
+    int band = 0;
+    int32_t target_khz = 0;
+    if (s.length() > 0) {
+        if (s.startsWith("n") || s.startsWith("N")) {
+            band = s.substring(1).toInt();
+        } else if (s.indexOf('.') >= 0 || s.toFloat() >= 1800.0f) {
+            target_khz = (int32_t)lroundf(s.toFloat() * 1000.0f);
+        } else {
+            band = s.toInt();
+        }
+    }
+    sdr_nr_scan_run(band, target_khz, false);
+    return true;
+}
+
+uint32_t nrXtalCallback(cmd *c) {
+    Command cmd(c);
+    Argument arg = cmd.getArgument("ppb");
+    String s = arg.getValue();
+    s.trim();
+    if (s.length() > 0) {
+        sdr_hal_set_xtal_ppb((int32_t)s.toInt());
+    }
+    serialDevice->printf("[NR] xtal_ppb=%ld\n", (long)sdr_hal_get_xtal_ppb());
+    return true;
+}
+#endif
+
 void createWifiCommands(SimpleCLI *cli) {
     Command webuiCmd = cli->addCommand("webui", webuiCallback);
     webuiCmd.addFlagArg("noAp");
@@ -125,6 +163,14 @@ void createWifiCommands(SimpleCLI *cli) {
 
     Command snifferCmd =
         cli->addCommand("sniffer", snifferCallback); // TODO: be able to exit from it from Serial
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(BRUCE_NO_SDR_JAMMER)
+    Command nrScanCmd = cli->addCommand("nr_scan", nrScanCallback);
+    nrScanCmd.addPosArg("target", "");
+
+    Command nrXtalCmd = cli->addCommand("nr_xtal", nrXtalCallback);
+    nrXtalCmd.addPosArg("ppb", "");
+#endif
 
 #endif
     // Command responderCmd = cli->addCommand("responder", responderCallback); TODO
