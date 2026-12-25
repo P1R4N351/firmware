@@ -1335,7 +1335,10 @@ void sdr_hal_set_lpf(int code) {
 
 bool sdr_hal_tune_khz(int32_t khz, int32_t ppb) {
     if (!s_ready || khz < 1800000 || khz > 2780000) return false;
+    if (ppb > 50000) ppb = 50000;
+    if (ppb < -50000) ppb = -50000;
     int64_t adj_khz = (int64_t)khz + ((int64_t)khz * (int64_t)ppb) / 1000000000LL;
+    if (adj_khz < 1800000 || adj_khz > 2780000) return false;
     uint32_t mhz = (uint32_t)((adj_khz + 500) / 1000);
     int32_t rem_khz = (int32_t)(adj_khz - (int64_t)mhz * 1000LL);
     s_freq_mhz = mhz;
@@ -1442,6 +1445,7 @@ int32_t sdr_hal_get_xtal_ppb(void) {
         (void)nvs_get_i32(h, "ppb", &ppb);
         nvs_close(h);
     }
+    if (ppb > 50000 || ppb < -50000) ppb = 0;
     return ppb;
 }
 

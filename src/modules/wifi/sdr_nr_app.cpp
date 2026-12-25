@@ -315,19 +315,32 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
     uint32_t *iq_buf = (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0)
                            ? (uint32_t *)heap_caps_malloc(NR_BURST_N * 4u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
                            : (uint32_t *)malloc(NR_BURST_N * 4u);
+    float *pss_ref = (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0)
+                         ? (float *)heap_caps_malloc(NR_SSB_PSS_REF_FLOATS * sizeof(float),
+                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+                         : (float *)malloc(NR_SSB_PSS_REF_FLOATS * sizeof(float));
+    float *pss_work = (float *)heap_caps_malloc(NR_SSB_PSS_WORK_FLOATS * sizeof(float),
+                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    bool pss_work_owned = (pss_work != nullptr);
+    if (!pss_work) pss_work = (float *)arena;
     NrFoundCell *found = (NrFoundCell *)calloc(NR_MAX_CELLS, sizeof(NrFoundCell));
-    if (!arena || !iq_buf || !found) {
+    if (!arena || !iq_buf || !pss_ref || !found) {
         Serial.println("[NR] Out of memory for NR SIB1 arena");
         if (interactive_ui) displayError("Out of memory", true);
+        if (pss_work_owned) free(pss_work);
+        free(pss_ref);
         free(arena);
         free(iq_buf);
         free(found);
         return;
     }
+    nr_ssb_pss_precompute(pss_ref);
 
     if (!sdr_hal_begin()) {
         Serial.println("[NR] SDR init failed");
         if (interactive_ui) displayError("SDR init failed", true);
+        if (pss_work_owned) free(pss_work);
+        free(pss_ref);
         free(arena);
         free(iq_buf);
         free(found);
@@ -365,6 +378,7 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
             }
 
             /* Step through 20 ms SSB period (distinct 0.98 ms phases mod 20 ms). */
+            const int64_t t_pt = esp_timer_get_time();
             nr_pss_cand_t best = {};
             uint64_t t_best = 0;
             const int64_t period20 = (int64_t)(20ULL * NR_CYC_MS);
@@ -375,7 +389,7 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
                 while (at < (int64_t)(sdr_hal_cycles64() + 500ULL * 240ULL)) at += period20;
                 if (!sdr_hal_capture_copy_at(16000000U, NR_BURST_N, (uint64_t)at, 4000, iq_buf, &t0)) continue;
                 nr_pss_hit_t hit;
-                if (nr_ssb_pss_search(iq_buf, (int)NR_BURST_N, 0.0f, b.u, shifts, (float *)arena, &hit) != 0) {
+                if (nr_ssb_pss_search(iq_buf, (int)NR_BURST_N, 0.0f, b.u, shifts, pss_ref, pss_work, &hit) != 0) {
                     continue;
                 }
                 for (int r = 0; r < 3; r++) {
@@ -386,6 +400,16 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
                 }
                 yield();
                 if (best.metric > 0.25f) break;
+            }
+            if (target_khz > 0) {
+                Serial.printf(
+                    "[NR] probe %ld kHz: best=%.3f (nid2=%d cfo=%+.0f Hz) in %ld ms\n",
+                    (long)f_khz,
+                    best.metric,
+                    best.nid2,
+                    best.cfo_hz,
+                    (long)((esp_timer_get_time() - t_pt) / 1000)
+                );
             }
             if (best.metric < NR_PSS_MIN_METRIC) continue;
 
@@ -420,6 +444,8 @@ void sdr_nr_scan_run(int band, int32_t target_khz, bool interactive_ui) {
     );
     if (interactive_ui) show_results_ui(found, n_found);
 
+    if (pss_work_owned) free(pss_work);
+    free(pss_ref);
     free(arena);
     free(iq_buf);
     free(found);

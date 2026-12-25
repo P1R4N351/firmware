@@ -135,82 +135,126 @@ static void ssb_dft(const float *x, float t0, int first_tone, int count, float *
 	}
 }
 
-/* Compute time-domain NR PSS correlation at one CFO hypothesis using direct dot product
- * over the decimated window (sym_len = 177.78 samples at 16/6 MS/s). */
-static void pss_corr_single(const float *x, int m, int nid2, float cfo_hz, int u_ssb,
-			    float *best_metric, int *best_pos)
+/* Precompute 3 unit-energy 1024-pt forward FFT PSS reference spectra (invariant to u_ssb). */
+void nr_ssb_pss_precompute(float *ref_fft)
 {
-	const float fs = NR_SSB_RAW_HZ / (float)(NR_SSB_DEC / u_ssb);
-	const float df = 15000.0f * (float)u_ssb;
+	if (!ref_fft) return;
+	const int nfft = 1024;
 	const int pss_len = 177;
-	float ref_r[177], ref_i[177];
+	const float ratio = 9.0f / 1600.0f; /* 15 kHz / (16 MS/s / 6) == 30 kHz / (16 MS/s / 3) */
 
-	/* Synthesize time-domain PSS reference of length 177 shifted by cfo_hz. */
-	memset(ref_r, 0, sizeof(ref_r));
-	memset(ref_i, 0, sizeof(ref_i));
-	for (int k = 0; k < 127; k++) {
-		const float s = (float)nr_ssb_pss_val(nid2, k);
-		const float f = (float)(k - 64) * df + cfo_hz;
-		const float w = ssb_two_pi * f / fs;
-		const float cw = cosf(w), sw = sinf(w);
-		float pr = 1.0f, pi = 0.0f;
+	for (int r = 0; r < 3; r++) {
+		float *p = ref_fft + r * (2 * nfft);
+		memset(p, 0, (size_t)(2 * nfft) * sizeof(float));
+		for (int k = 0; k < NR_SSB_PSS_TONES; k++) {
+			const float s = (float)nr_ssb_pss_val(r, k);
+			const int m = k - 64;
+			const float x = 0.5f * ssb_two_pi * (float)m * 15000.0f / NR_SSB_RAW_HZ;
+			float h = 1.0f;
+			if (fabsf(x) >= 1e-6f) {
+				const float sinc = sinf(x * (float)NR_SSB_DEC) / ((float)NR_SSB_DEC * sinf(x));
+				h = sinc * sinc;
+			}
+			const float amp = s * h;
+			const float w = ssb_two_pi * (float)m * ratio;
+			const float cw = cosf(w), sw = sinf(w);
+			float pr = 1.0f, pi = 0.0f;
+			for (int t = 0; t < pss_len; t++) {
+				p[2 * t] += amp * pr;
+				p[2 * t + 1] += amp * pi;
+				const float tmp = pr * cw - pi * sw;
+				pi = pr * sw + pi * cw;
+				pr = tmp;
+			}
+		}
+		float energy = 0.0f;
 		for (int t = 0; t < pss_len; t++) {
-			ref_r[t] += s * pr;
-			ref_i[t] += s * pi;
-			const float tmp = pr * cw - pi * sw;
-			pi = pr * sw + pi * cw;
-			pr = tmp;
+			energy += p[2 * t] * p[2 * t] + p[2 * t + 1] * p[2 * t + 1];
 		}
-	}
-	float ref_e = 0.0f;
-	for (int t = 0; t < pss_len; t++) ref_e += ref_r[t] * ref_r[t] + ref_i[t] * ref_i[t];
-
-	float bm = 0.0f;
-	int bp = 0;
-	for (int pos = 0; pos + pss_len <= m; pos++) {
-		float cr = 0.0f, ci = 0.0f, xe = 0.0f;
+		const float inv_norm = (energy > 0.0f) ? (1.0f / sqrtf(energy)) : 1.0f;
 		for (int t = 0; t < pss_len; t++) {
-			const float xr = x[2 * (pos + t)];
-			const float xi = x[2 * (pos + t) + 1];
-			cr += xr * ref_r[t] + xi * ref_i[t];
-			ci += xi * ref_r[t] - xr * ref_i[t];
-			xe += xr * xr + xi * xi;
+			p[2 * t] *= inv_norm;
+			p[2 * t + 1] *= inv_norm;
 		}
-		const float met = (cr * cr + ci * ci) / (ref_e * xe + 1e-6f);
-		if (met > bm) {
-			bm = met;
-			bp = pos;
-		}
+		nr_fft_radix2(p, nfft, -1);
 	}
-	*best_metric = bm;
-	*best_pos = bp;
 }
 
 int nr_ssb_pss_search(const uint32_t *words, int n, float at_off_hz, int u_ssb,
-		      int shifts, float *work_buf, nr_pss_hit_t *out)
+		      int shifts, const float *ref_fft, float *work_buf, nr_pss_hit_t *out)
 {
-	if (!words || !work_buf || !out || (u_ssb != 1 && u_ssb != 2) || n < 2000) return -1;
+	if (!words || !ref_fft || !work_buf || !out || (u_ssb != 1 && u_ssb != 2) || n < 2000) return -1;
 	memset(out, 0, sizeof(*out));
+	const int nfft = 1024;
+	const int pss_len = 177;
+	const int step_lags = nfft - pss_len;
 	const int d = NR_SSB_DEC / u_ssb;
-	const int max_m = 1024;
-	const float cfo_step = 3000.0f * (float)u_ssb;
+	const float fs = NR_SSB_RAW_HZ / (float)d;
+	const float hz_bin = fs / (float)nfft;
+	const int step_bins = 2;
 	if (shifts < 0) shifts = 0;
-	if (shifts > 8) shifts = 8;
+	if (shifts > 6) shifts = 6;
+	const int eff_shifts = (u_ssb == 2 && shifts > 3) ? 3 : shifts;
 
-	for (int from = 0; from + 200 * d < n; from += (max_m - 177) * d) {
-		const int m = ssb_mix_decim(words, n, from, d, at_off_hz, work_buf, max_m);
-		if (m < 177) break;
+	float *chunk = work_buf;
+	float *xc = work_buf + 2 * nfft;
+	float *prod = work_buf + 4 * nfft;
+	float *inv_e = work_buf + 6 * nfft;
+
+	for (int from = 0; from + 200 * d < n; from += step_lags * d) {
+		const int m = ssb_mix_decim(words, n, from, d, at_off_hz, chunk, nfft);
+		if (m < pss_len) break;
+		if (m < nfft) {
+			memset(chunk + 2 * m, 0, (size_t)(2 * (nfft - m)) * sizeof(float));
+		}
+		memcpy(xc, chunk, (size_t)(2 * nfft) * sizeof(float));
+		nr_fft_radix2(xc, nfft, -1);
+
+		const int lags = m - pss_len + 1;
+		float total_e = 0.0f;
+		for (int i = 0; i < m; i++) {
+			total_e += chunk[2 * i] * chunk[2 * i] + chunk[2 * i + 1] * chunk[2 * i + 1];
+		}
+		const float quiet = 1e-5f * total_e + 1e-6f;
+		float win_e = 0.0f;
+		for (int i = 0; i < pss_len - 1; i++) {
+			win_e += chunk[2 * i] * chunk[2 * i] + chunk[2 * i + 1] * chunk[2 * i + 1];
+		}
+		for (int l = 0; l < lags; l++) {
+			const int add_i = l + pss_len - 1;
+			win_e += chunk[2 * add_i] * chunk[2 * add_i] + chunk[2 * add_i + 1] * chunk[2 * add_i + 1];
+			inv_e[l] = (win_e > quiet) ? (1.0f / win_e) : 0.0f;
+			win_e -= chunk[2 * l] * chunk[2 * l] + chunk[2 * l + 1] * chunk[2 * l + 1];
+		}
+
 		for (int r = 0; r < 3; r++) {
-			for (int s = -shifts; s <= shifts; s++) {
-				float met = 0.0f;
-				int pos = 0;
-				const float hz = (float)s * cfo_step;
-				pss_corr_single(work_buf, m, r, hz, u_ssb, &met, &pos);
-				if (met > out->best[r].metric) {
+			const float *p = ref_fft + r * (2 * nfft);
+			for (int s = -eff_shifts; s <= eff_shifts; s++) {
+				const int shift = s * step_bins;
+				for (int k = 0; k < nfft; k++) {
+					const float *q = p + 2 * ((k - shift) & (nfft - 1));
+					const float xr = xc[2 * k];
+					const float xi = xc[2 * k + 1];
+					prod[2 * k] = xr * q[0] + xi * q[1];
+					prod[2 * k + 1] = xi * q[0] - xr * q[1];
+				}
+				nr_fft_radix2(prod, nfft, 1);
+				float bm = 0.0f;
+				int bp = 0;
+				for (int l = 0; l < lags; l++) {
+					const float pr = prod[2 * l];
+					const float pi = prod[2 * l + 1];
+					const float v = (pr * pr + pi * pi) * inv_e[l];
+					if (v > bm) {
+						bm = v;
+						bp = l;
+					}
+				}
+				if (bm > out->best[r].metric) {
 					out->best[r].nid2 = r;
-					out->best[r].metric = met;
-					out->best[r].cfo_hz = hz;
-					out->best[r].pos_raw = from + pos * d;
+					out->best[r].metric = bm;
+					out->best[r].cfo_hz = (float)shift * hz_bin;
+					out->best[r].pos_raw = from + bp * d;
 				}
 			}
 		}
@@ -371,6 +415,53 @@ static bool try_pbch_hyp(const float *y, int i, int lmax, nr_ssb_cell_t *out)
 	return pbch_unpack_mib(c, lmax == 4 ? (i >> 2) : -1, out);
 }
 
+/* Time-domain NR PSS correlation for fine CFO/timing refinement inside nr_ssb_decode. */
+static void pss_corr_single(const float *x, int m, int nid2, float cfo_hz, int u_ssb,
+			    float *best_metric, int *best_pos)
+{
+	const float fs = NR_SSB_RAW_HZ / (float)(NR_SSB_DEC / u_ssb);
+	const float df = 15000.0f * (float)u_ssb;
+	const int pss_len = 177;
+	float ref_r[177], ref_i[177];
+	memset(ref_r, 0, sizeof(ref_r));
+	memset(ref_i, 0, sizeof(ref_i));
+	for (int k = 0; k < 127; k++) {
+		const float s = (float)nr_ssb_pss_val(nid2, k);
+		const float f = (float)(k - 64) * df + cfo_hz;
+		const float w = ssb_two_pi * f / fs;
+		const float cw = cosf(w), sw = sinf(w);
+		float pr = 1.0f, pi = 0.0f;
+		for (int t = 0; t < pss_len; t++) {
+			ref_r[t] += s * pr;
+			ref_i[t] += s * pi;
+			const float tmp = pr * cw - pi * sw;
+			pi = pr * sw + pi * cw;
+			pr = tmp;
+		}
+	}
+	float ref_e = 0.0f;
+	for (int t = 0; t < pss_len; t++) ref_e += ref_r[t] * ref_r[t] + ref_i[t] * ref_i[t];
+	float bm = 0.0f;
+	int bp = 0;
+	for (int pos = 0; pos + pss_len <= m; pos++) {
+		float cr = 0.0f, ci = 0.0f, xe = 0.0f;
+		for (int t = 0; t < pss_len; t++) {
+			const float xr = x[2 * (pos + t)];
+			const float xi = x[2 * (pos + t) + 1];
+			cr += xr * ref_r[t] + xi * ref_i[t];
+			ci += xi * ref_r[t] - xr * ref_i[t];
+			xe += xr * xr + xi * xi;
+		}
+		const float met = (cr * cr + ci * ci) / (ref_e * xe + 1e-6f);
+		if (met > bm) {
+			bm = met;
+			bp = pos;
+		}
+	}
+	*best_metric = bm;
+	*best_pos = bp;
+}
+
 int nr_ssb_decode(const uint32_t *words, int n, int at_raw, int nid2, float hz,
 		  int u_ssb, float *work_buf, nr_ssb_cell_t *out)
 {
@@ -384,11 +475,11 @@ int nr_ssb_decode(const uint32_t *words, int n, int at_raw, int nid2, float hz,
 	const int m = ssb_mix_decim(words, n, from < 0 ? 0 : from, d, hz, x_dec, 420);
 	if (m < 180) return 0;
 
-	/* Fine CFO & timing search around initial estimate. */
+	/* Fine CFO & timing search around initial FFT estimate (covers +-1 step bin). */
 	float best_met = 0.0f, best_cfo = 0.0f;
 	int best_pos = 0;
 	const float fine_step = 500.0f * (float)u_ssb;
-	for (int s = -3; s <= 3; s++) {
+	for (int s = -6; s <= 6; s++) {
 		float met = 0.0f;
 		int pos = 0;
 		pss_corr_single(x_dec, m, nid2, (float)s * fine_step, u_ssb, &met, &pos);

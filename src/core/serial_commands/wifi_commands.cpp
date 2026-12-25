@@ -140,7 +140,7 @@ uint32_t nrXtalCallback(cmd *c) {
     if (s.length() > 0) {
         sdr_hal_set_xtal_ppb((int32_t)s.toInt());
     }
-    serialDevice->printf("[NR] xtal_ppb=%ld\n", (long)sdr_hal_get_xtal_ppb());
+    serialDevice->println("[NR] xtal_ppb=" + String(sdr_hal_get_xtal_ppb()));
     return true;
 }
 #endif
